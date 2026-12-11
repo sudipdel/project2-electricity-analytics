@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Electricity Usage Analytics &amp; Forecasting Engine</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Electricity Usage Analytics &amp; Forecasting Engine</h1>
+      <p id="datasetStatus" class="subtitle">Initializing SQLite WASM engine...</p>
+    </div>
+    <div class="controls-bar">
+      <button id="toggleSimBtn" class="btn-sim" type="button">Simulate 15-Min Live Meter</button>
+      <button id="toggleAddFormBtn" class="btn-primary" type="button">+ Add My Meter Data</button>
+      <button id="downloadSampleBtn" class="btn-secondary" type="button">Sample CSV (1 Person)</button>
+      <button id="saveDbBtn" class="btn-secondary" type="button">Save .DB to Laptop</button>
+      <button id="adminToggleBtn" class="btn-secondary" type="button">Admin Lock</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Admin Controls (Only visible when unlocked with PIN: 1234) -->
+    <section id="adminBar" class="card admin-bar hidden">
+      <span><strong>Admin Mode Unlocked:</strong> You can delete the selected customer or reset the database.</span>
+      <div class="admin-actions">
+        <button id="deleteCustBtn" class="btn-danger" type="button">Delete Selected Customer</button>
+        <button id="resetDbBtn" class="btn-danger" type="button">Reset to Original 200</button>
+        <button id="lockAdminBtn" class="btn-secondary" type="button">Lock Admin</button>
+      </div>
+    </section>
+
+    <!-- Add My Meter Data Form -->
+    <section id="addMeterPanel" class="card hidden">
+      <div class="panel-head">
+        <h2>Submit Your Meter Data (Appends Permanently to Laptop Storage)</h2>
+        <button id="closeAddFormBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+      <form id="addCustomerForm" class="add-form">
+        <div class="field">
+          <label for="newName">Your Name</label>
+          <input type="text" id="newName" placeholder="e.g. Sudip Bhattacharya" required />
+        </div>
+        <div class="field">
+          <label for="newType">Connection Type</label>
+          <select id="newType">
+            <option value="residential">Residential</option>
+            <option value="commercial">Commercial</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="newArea">Area / City</label>
+          <input type="text" id="newArea" placeholder="e.g. Howrah" required />
+        </div>
+        <div class="field">
+          <label for="fileInput">Upload CSV (<code>month_idx, units</code>) or .DB</label>
+          <input type="file" id="fileInput" accept=".csv,.db,.sqlite" required />
+        </div>
+        <button type="submit" class="btn-primary">Process &amp; Save My Data</button>
+      </form>
+      <small class="hint-text">Tip: Click <strong>Sample CSV (1 Person)</strong> above to see the exact 2-column format (<code>month_idx, units</code>). At least 4 months are needed for forecasting.</small>
+    </section>
+
+    <!-- Live 15-Min Simulator Ticker -->
+    <section id="simBanner" class="card sim-banner hidden">
+      <div class="sim-header">
+        <span class="live-dot"></span>
+        <strong>Live 15-Minute Smart Meter Stream (Meter #201 — Added Alongside 200 Customers)</strong>
+        <span id="simStats" class="sim-stats">Waiting to start...</span>
+      </div>
+      <div id="simLog" class="sim-log"></div>
+    </section>
+
+    <!-- Data Not Sufficient Screen -->
+    <section id="insufficientScreen" class="card insufficient hidden">
+      <div class="insufficient-box">
+        <h2>Data Not Sufficient for Forecasting</h2>
+        <p id="insufficientReason">At least 4 months of meter readings are required.</p>
+        <div id="simProgressWrap" class="progress-wrap hidden">
+          <div class="progress-bar"><div id="simProgressFill" class="progress-fill"></div></div>
+          <small id="simProgressText">Collecting meter readings...</small>
+        </div>
+        <div class="insufficient-actions">
+          <button id="viewAllFromInsufficientBtn" class="btn-primary" type="button">View All 200 Customers Instead</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Dashboard -->
+    <div id="dashboardContent">
+      <section class="card toolbar">
+        <div class="field">
+          <label for="customerSearchInput">Search by ID or Name</label>
+          <div class="id-search">
+            <input type="text" id="customerSearchInput" placeholder="e.g. 56 or Sudip" />
+            <button id="findIdBtn" class="btn-primary" type="button">View</button>
+            <button id="allCustBtn" class="btn-secondary" type="button">All</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="customerFilter">Pick Consumer</label>
+          <select id="customerFilter"><option value="ALL">All Customers</option></select>
+        </div>
+        <div class="field">
+          <label for="areaFilter">Area</label>
+          <select id="areaFilter"><option value="ALL">All Areas</option></select>
+        </div>
+        <div class="field">
+          <label for="typeFilter">Type</label>
+          <select id="typeFilter">
+            <option value="ALL">All Types</option>
+            <option value="residential">Residential</option>
+            <option value="commercial">Commercial</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="methodSelect">Chart Forecast Line</label>
+          <select id="methodSelect">
+            <option value="seasonal">Seasonal + Trend (Best)</option>
+            <option value="moving_avg">3-Month Average</option>
+            <option value="linear">Straight-Line Trend</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="card plain-summary">
+        <span class="summary-badge">IN SIMPLE WORDS</span>
+        <p id="plainEnglishText">Loading summary...</p>
+      </section>
+
+      <section class="kpi-grid">
+        <div class="card kpi">
+          <span id="kpiForecastTitle" class="kpi-label">Next-Month Prediction</span>
+          <strong id="kpiForecast" class="kpi-value">--</strong>
+          <span id="kpiForecastSub" class="kpi-sub">--</span>
+        </div>
+        <div class="card kpi">
+          <span class="kpi-label">Prediction Confidence (MAPE)</span>
+          <strong id="kpiMape" class="kpi-value">--</strong>
+          <span id="kpiMapeSub" class="kpi-sub">--</span>
+        </div>
+        <div class="card kpi">
+          <span id="kpiLatestTitle" class="kpi-label">Latest Month Usage</span>
+          <strong id="kpiLatest" class="kpi-value">--</strong>
+          <span id="kpiMoM" class="kpi-sub">--</span>
+        </div>
+        <div class="card kpi">
+          <span class="kpi-label">Unusual Usage Spikes</span>
+          <strong id="kpiAnomalies" class="kpi-value">--</strong>
+          <span class="kpi-sub">Highlighted in red on the chart</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>All 3 Prediction Methods Compared (Next Month)</h2>
+        <div class="compare-grid">
+          <div class="compare-box">
+            <span class="compare-title">1. Recent 3-Month Average</span>
+            <strong id="predMaVal">--</strong>
+            <small>Assumes next month looks like the last 3 months.</small>
+          </div>
+          <div class="compare-box">
+            <span class="compare-title">2. Straight-Line Growth Trend</span>
+            <strong id="predLinVal">--</strong>
+            <small>Follows the overall upward or downward trend.</small>
+          </div>
+          <div class="compare-box highlight">
+            <span class="compare-title">3. Seasonal + Trend (Recommended)</span>
+            <strong id="predSeaVal">--</strong>
+            <small>Adjusts the trend for summer/winter weather patterns.</small>
+          </div>
+        </div>
+      </section>
+
+      <section class="charts-grid">
+        <div class="card chart-card">
+          <h2>Monthly Usage, Unusual Spikes (Red) &amp; Next-Month Forecast</h2>
+          <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
+        </div>
+        <div class="card chart-card">
+          <h2>Residential vs. Commercial Split</h2>
+          <div class="chart-wrap"><canvas id="splitChart"></canvas></div>
+        </div>
+      </section>
+
+      <section class="tables-grid">
+        <div class="card">
+          <h2>Top Consumers (<code>RANK()</code>)</h2>
+          <table>
+            <thead>
+              <tr><th>Rank</th><th>Customer</th><th>Type</th><th>Area</th><th>Total (kWh)</th></tr>
+            </thead>
+            <tbody id="topConsumersBody"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h2>Detected Unusual Spikes (&gt; 2&sigma;)</h2>
+          <table>
+            <thead>
+              <tr><th>Customer</th><th>Month</th><th>Actual</th><th>Normal</th><th>Severity</th></tr>
+            </thead>
+            <tbody id="anomaliesBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
