@@ -207,7 +207,7 @@ function refreshDashboard() {
     FROM totals ORDER BY month_idx;
   `);
 
-  // 2. Forecasts for Next Month (N + 1)
+// 2. Forecasts for Next Month (N + 1) using Deseasonalized Regression
   const nextPred = queryRows(`
     WITH filtered AS (
       SELECT m.customer_id, m.month_idx, m.units
@@ -215,37 +215,56 @@ function refreshDashboard() {
       JOIN customers c ON c.customer_id = m.customer_id
       ${whereClause}
     ),
-    stats AS (
+    s_idx AS (
+      SELECT ((month_idx - 1) % 12) + 1 AS cal_m,
+             AVG(units) / NULLIF((SELECT AVG(units) FROM filtered), 0) AS s_index
+      FROM filtered GROUP BY cal_m
+    ),
+    deseas AS (
+      SELECT f.customer_id, f.month_idx,
+             f.units / NULLIF(COALESCE(s.s_index, 1.0), 0) AS d_units
+      FROM filtered f
+      LEFT JOIN s_idx s ON ((f.month_idx - 1) % 12) + 1 = s.cal_m
+    ),
+    stats_raw AS (
       SELECT customer_id, COUNT(*) AS n, SUM(month_idx) AS sum_x, SUM(units) AS sum_y,
              SUM(month_idx * units) AS sum_xy, SUM(month_idx * month_idx) AS sum_x2
       FROM filtered GROUP BY customer_id
     ),
-    reg AS (
+    reg_raw AS (
       SELECT customer_id,
              COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) AS slope,
              (sum_y - COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) * sum_x) / n AS intercept
-      FROM stats
+      FROM stats_raw
+    ),
+    stats_deseas AS (
+      SELECT customer_id, COUNT(*) AS n, SUM(month_idx) AS sum_x, SUM(d_units) AS sum_y,
+             SUM(month_idx * d_units) AS sum_xy, SUM(month_idx * month_idx) AS sum_x2
+      FROM deseas GROUP BY customer_id
+    ),
+    reg_deseas AS (
+      SELECT customer_id,
+             COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) AS slope,
+             (sum_y - COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) * sum_x) / n AS intercept
+      FROM stats_deseas
     ),
     ma3 AS (
       SELECT customer_id, AVG(units) AS val FROM filtered WHERE month_idx >= ${maStart} GROUP BY customer_id
     ),
     s_next AS (
-      SELECT COALESCE(
-        (SELECT AVG(units) FROM filtered WHERE ((month_idx - 1) % 12) + 1 = ${nextCalMonth})
-        / NULLIF((SELECT AVG(units) FROM filtered), 0),
-        1.0
-      ) AS idx
+      SELECT COALESCE((SELECT s_index FROM s_idx WHERE cal_m = ${nextCalMonth}), 1.0) AS idx
     )
     SELECT
       ROUND(SUM(ma3.val), 2) AS pred_ma,
-      ROUND(SUM(MAX(0, reg.slope * ${nextM} + reg.intercept)), 2) AS pred_linear,
-      ROUND(SUM(MAX(0, (reg.slope * ${nextM} + reg.intercept) * s_next.idx)), 2) AS pred_seasonal
-    FROM reg
-    JOIN ma3 ON reg.customer_id = ma3.customer_id
+      ROUND(SUM(MAX(0, rr.slope * ${nextM} + rr.intercept)), 2) AS pred_linear,
+      ROUND(SUM(MAX(0, (rd.slope * ${nextM} + rd.intercept) * s_next.idx)), 2) AS pred_seasonal
+    FROM reg_raw rr
+    JOIN reg_deseas rd ON rr.customer_id = rd.customer_id
+    JOIN ma3 ON rr.customer_id = ma3.customer_id
     CROSS JOIN s_next;
   `)[0];
 
-  // 3. Dynamic Holdout MAPE
+  // 3. Dynamic Holdout MAPE (Deseasonalized Seasonal + Trend)
   const mapeRow = queryRows(`
     WITH filtered AS (
       SELECT m.customer_id, m.month_idx, m.units
@@ -253,33 +272,51 @@ function refreshDashboard() {
       JOIN customers c ON c.customer_id = m.customer_id
       ${whereClause}
     ),
-    train_stats AS (
+    s_idx AS (
+      SELECT ((month_idx - 1) % 12) + 1 AS cal_m,
+             AVG(units) / NULLIF((SELECT AVG(units) FROM filtered), 0) AS s_index
+      FROM filtered GROUP BY cal_m
+    ),
+    deseas AS (
+      SELECT f.customer_id, f.month_idx,
+             f.units / NULLIF(COALESCE(s.s_index, 1.0), 0) AS d_units
+      FROM filtered f
+      LEFT JOIN s_idx s ON ((f.month_idx - 1) % 12) + 1 = s.cal_m
+    ),
+    train_raw AS (
       SELECT customer_id, COUNT(*) AS n, SUM(month_idx) AS sum_x, SUM(units) AS sum_y,
              SUM(month_idx * units) AS sum_xy, SUM(month_idx * month_idx) AS sum_x2
       FROM filtered WHERE month_idx <= ${trainEnd} GROUP BY customer_id
     ),
-    train_reg AS (
+    reg_raw AS (
       SELECT customer_id,
              COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) AS slope,
              (sum_y - COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) * sum_x) / n AS intercept
-      FROM train_stats
+      FROM train_raw
+    ),
+    train_deseas AS (
+      SELECT customer_id, COUNT(*) AS n, SUM(month_idx) AS sum_x, SUM(d_units) AS sum_y,
+             SUM(month_idx * d_units) AS sum_xy, SUM(month_idx * month_idx) AS sum_x2
+      FROM deseas WHERE month_idx <= ${trainEnd} GROUP BY customer_id
+    ),
+    reg_deseas AS (
+      SELECT customer_id,
+             COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) AS slope,
+             (sum_y - COALESCE((1.0 * n * sum_xy - 1.0 * sum_x * sum_y) / NULLIF(1.0 * n * sum_x2 - 1.0 * sum_x * sum_x, 0), 0) * sum_x) / n AS intercept
+      FROM train_deseas
     ),
     last_3m AS (
       SELECT customer_id, AVG(units) AS ma3
       FROM filtered WHERE month_idx BETWEEN ${Math.max(1, trainEnd - 2)} AND ${trainEnd}
       GROUP BY customer_id
     ),
-    s_idx AS (
-      SELECT ((month_idx - 1) % 12) + 1 AS cal_m,
-             AVG(units) / NULLIF((SELECT AVG(units) FROM filtered), 0) AS s_index
-      FROM filtered GROUP BY cal_m
-    ),
     eval AS (
       SELECT f.units AS actual, l.ma3 AS pred_ma,
-             (r.slope * f.month_idx + r.intercept) AS pred_linear,
-             (r.slope * f.month_idx + r.intercept) * COALESCE(s.s_index, 1.0) AS pred_seasonal
+             (rr.slope * f.month_idx + rr.intercept) AS pred_linear,
+             (rd.slope * f.month_idx + rd.intercept) * COALESCE(s.s_index, 1.0) AS pred_seasonal
       FROM filtered f
-      JOIN train_reg r ON f.customer_id = r.customer_id
+      JOIN reg_raw rr ON f.customer_id = rr.customer_id
+      JOIN reg_deseas rd ON f.customer_id = rd.customer_id
       JOIN last_3m l ON f.customer_id = l.customer_id
       LEFT JOIN s_idx s ON ((f.month_idx - 1) % 12) + 1 = s.cal_m
       WHERE f.month_idx > ${trainEnd}
