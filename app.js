@@ -1,4 +1,8 @@
-const ADMIN_PIN = "XXIdonot23@#$$#@@##@##2027--202999"; // Change this PIN anytime
+const ADMIN_PIN_HASH = "44007e3a050cb48bc9d7c73da136b71817a953050c279740c9a90dc39ee818f9";
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+} // Change this PIN anytime
 const IDB_NAME = "ElectricityEngineStore";
 const IDB_STORE = "sqlite_blobs";
 const IDB_KEY = "active_db";
@@ -731,14 +735,15 @@ function wireEvents() {
   });
 
   // Admin Lock / PIN Permission
-  document.getElementById("adminToggleBtn").addEventListener("click", () => {
+  document.getElementById("adminToggleBtn").addEventListener("click", async () => {
     if (isAdminUnlocked) return;
     const pin = prompt("Enter Admin PIN to unlock delete/reset controls:");
-    if (pin === ADMIN_PIN) {
+    if (pin === null) return;
+    if ((await sha256(pin)) === ADMIN_PIN_HASH) {
       isAdminUnlocked = true;
       document.getElementById("adminBar").classList.remove("hidden");
       document.getElementById("adminToggleBtn").textContent = "Admin Unlocked";
-    } else if (pin !== null) {
+    } else {
       alert("Incorrect Admin PIN.");
     }
   });
