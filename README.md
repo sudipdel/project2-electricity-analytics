@@ -3,7 +3,7 @@
 An interactive, in-browser SQLite (`sql.js`) analytics and forecasting engine analyzing 200 residential and commercial electricity consumers over 12 months, paired with a Java JDBC console runner.
 
 ## Live Demo
-- **Web Dashboard:** `https://sudipdel.github.io/electricity-analytics-forecasting/`
+- **Web Dashboard:** `https://sudipdel.github.io/project2-electricity-analytics/`
 
 ## Features
 - **Descriptive SQL:** Top 5 consumers (`RANK()`), month-over-month percentage change (`LAG()`), and residential vs. commercial totals (`GROUP BY`).
